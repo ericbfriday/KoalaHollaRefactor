@@ -10,7 +10,7 @@ import config from './environment/';
 
 export default function seedDatabaseIfNeeded() {
   if(config.seedDB) {
-    Thing.find({}).remove()
+    Thing.deleteMany({})
       .then(() => {
         let thing = Thing.create({
           name: 'Development Tools',
@@ -45,7 +45,7 @@ export default function seedDatabaseIfNeeded() {
       .then(() => console.log('finished populating things'))
       .catch(err => console.log('error populating things', err));
 
-    User.find({}).remove()
+    User.deleteMany({})
       .then(() => {
         User.create({
           provider: 'local',

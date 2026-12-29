@@ -1,7 +1,6 @@
 'use strict';
 /*eslint no-invalid-this:0*/
 import crypto from 'crypto';
-mongoose.Promise = require('bluebird');
 import mongoose, {Schema} from 'mongoose';
 import {registerEvents} from './user.events';
 
@@ -93,28 +92,30 @@ var validatePresenceOf = function(value) {
  * Pre-save hook
  */
 UserSchema
-  .pre('save', function(next) {
+  .pre('save', function() {
     // Handle new/update passwords
     if(!this.isModified('password')) {
-      return next();
+      return;
     }
 
     if(!validatePresenceOf(this.password)) {
-      return next(new Error('Invalid password'));
+      throw new Error('Invalid password');
     }
 
     // Make salt with a callback
-    this.makeSalt((saltErr, salt) => {
-      if(saltErr) {
-        return next(saltErr);
-      }
-      this.salt = salt;
-      this.encryptPassword(this.password, (encryptErr, hashedPassword) => {
-        if(encryptErr) {
-          return next(encryptErr);
+    return new Promise((resolve, reject) => {
+      this.makeSalt((saltErr, salt) => {
+        if(saltErr) {
+          return reject(saltErr);
         }
-        this.password = hashedPassword;
-        return next();
+        this.salt = salt;
+        this.encryptPassword(this.password, (encryptErr, hashedPassword) => {
+          if(encryptErr) {
+            return reject(encryptErr);
+          }
+          this.password = hashedPassword;
+          return resolve();
+        });
       });
     });
   });
@@ -203,7 +204,7 @@ UserSchema.methods = {
 
     var defaultIterations = 10000;
     var defaultKeyLength = 64;
-    var salt = new Buffer(this.salt, 'base64');
+    var salt = Buffer.from(this.salt, 'base64');
 
     if(!callback) {
       // eslint-disable-next-line no-sync

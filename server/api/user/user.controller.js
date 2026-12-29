@@ -68,7 +68,7 @@ export function show(req, res, next) {
  * restriction: 'admin'
  */
 export function destroy(req, res) {
-  return User.findByIdAndRemove(req.params.id).exec()
+  return User.findByIdAndDelete(req.params.id).exec()
     .then(function() {
       res.status(204).end();
     })
