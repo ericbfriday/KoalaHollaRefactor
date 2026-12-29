@@ -3,23 +3,31 @@
 
 import _ from 'lodash';
 import del from 'del';
+import fs from 'fs';
 import gulp from 'gulp';
-import grunt from 'grunt';
+import ghpages from 'gh-pages';
 import path from 'path';
 import through2 from 'through2';
 import gulpLoadPlugins from 'gulp-load-plugins';
 import http from 'http';
+import {execFileSync, spawn} from 'child_process';
 import open from 'open';
 import lazypipe from 'lazypipe';
 import nodemon from 'nodemon';
 import {Server as KarmaServer} from 'karma';
-import runSequence from 'run-sequence';
-import {protractor, webdriver_update} from 'gulp-protractor';
-import {Instrumenter} from 'isparta';
-import webpack from 'webpack-stream';
+import webpack from 'webpack';
+import webpackStream from 'webpack-stream';
 import makeWebpackConfig from './webpack.make';
 
-var plugins = gulpLoadPlugins();
+// gulp only transpiles this file, but the tasks also load server/config and karma.conf.js
+require('@babel/register')({});
+
+var plugins = gulpLoadPlugins({
+    rename: {
+        'gulp-eslint-new': 'eslint',
+        'gulp-rev-rewrite': 'revRewrite'
+    }
+});
 var config;
 
 const clientPath = 'client';
@@ -59,10 +67,20 @@ const paths = {
  ********************/
 
 function onServerLog(log) {
-    console.log(plugins.util.colors.white('[') +
-        plugins.util.colors.yellow('nodemon') +
-        plugins.util.colors.white('] ') +
-        log.message);
+    console.log(`[nodemon] ${log.message}`);
+}
+
+// Run tasks one after the other, and the tasks of a nested array in parallel
+function runSequence(...tasks) {
+    const cb = tasks.pop();
+    gulp.series(tasks.map(task => Array.isArray(task) ? gulp.parallel(task) : task))(cb);
+}
+
+// Run a command line tool from node_modules
+function runBin(name, args, cb) {
+    spawn(process.execPath, [path.join('node_modules', name), ...args], {stdio: 'inherit'})
+        .on('error', cb)
+        .on('exit', code => cb(code ? new Error(`${name} exited with code ${code}`) : null));
 }
 
 function checkAppReady(cb) {
@@ -100,12 +118,14 @@ let lintClientScripts = lazypipe()
 
 const lintClientTestScripts = lazypipe()
     .pipe(plugins.eslint, {
-        configFile: `${clientPath}/.eslintrc`,
-        envs: [
-            'browser',
-            'es6',
-            'mocha'
-        ]
+        overrideConfigFile: `${clientPath}/.eslintrc`,
+        overrideConfig: {
+            env: {
+                browser: true,
+                es6: true,
+                mocha: true
+            }
+        }
     })
     .pipe(plugins.eslint.format);
 
@@ -115,54 +135,49 @@ let lintServerScripts = lazypipe()
 
 let lintServerTestScripts = lazypipe()
     .pipe(plugins.eslint, {
-        configFile: `${serverPath}/.eslintrc`,
-        envs: [
-            'node',
-            'es6',
-            'mocha'
-        ]
+        overrideConfigFile: `${serverPath}/.eslintrc`,
+        overrideConfig: {
+            env: {
+                node: true,
+                es6: true,
+                mocha: true
+            }
+        }
     })
     .pipe(plugins.eslint.format);
 
 let transpileServer = lazypipe()
-    .pipe(plugins.sourcemaps.init)
     .pipe(plugins.babel, {
         plugins: [
-            'transform-class-properties',
-            'transform-runtime'
-        ]
-    })
-    .pipe(plugins.sourcemaps.write, '.');
-
-let mocha = lazypipe()
-    .pipe(plugins.mocha, {
-        reporter: 'spec',
-        timeout: 5000,
-        require: [
-            './mocha.conf'
+            '@babel/plugin-transform-runtime'
         ]
     });
 
-let istanbul = lazypipe()
-    .pipe(plugins.istanbul.writeReports)
-    .pipe(plugins.istanbulEnforcer, {
-        thresholds: {
-            global: {
-                lines: 80,
-                statements: 80,
-                branches: 80,
-                functions: 80
-            }
-        },
-        coverageDirectory: './coverage',
-        rootDirectory : ''
-    });
+const mochaArgs = ['--reporter', 'spec', '--timeout', '5000', '--require', './mocha.conf'];
+
+function mocha(files, cb) {
+    runBin('mocha/bin/mocha.js', [...mochaArgs, ...files], cb);
+}
+
+function mochaWithCoverage(files, cb) {
+    runBin('nyc/bin/nyc.js', [
+        '--all',
+        '--include', `${serverPath}/**/*.js`,
+        '--exclude', '**/*.{spec,integration}.js',
+        '--exclude', `${serverPath}/config/local.env.sample.js`,
+        '--temp-dir', 'coverage/.nyc_output',
+        '--report-dir', 'coverage',
+        '--reporter', 'lcov', '--reporter', 'json', '--reporter', 'text', '--reporter', 'text-summary',
+        '--check-coverage', '--lines', '80', '--statements', '80', '--branches', '80', '--functions', '80',
+        process.execPath, 'node_modules/mocha/bin/mocha.js', ...mochaArgs, ...files
+    ], cb);
+}
 
 /********************
  * Env
  ********************/
 
-gulp.task('env:all', () => {
+gulp.task('env:all', cb => {
     let localConfig;
     try {
         localConfig = require(`./${serverPath}/config/local.env`);
@@ -172,16 +187,19 @@ gulp.task('env:all', () => {
     plugins.env({
         vars: localConfig
     });
+    cb();
 });
-gulp.task('env:test', () => {
+gulp.task('env:test', cb => {
     plugins.env({
         vars: {NODE_ENV: 'test'}
     });
+    cb();
 });
-gulp.task('env:prod', () => {
+gulp.task('env:prod', cb => {
     plugins.env({
         vars: {NODE_ENV: 'production'}
     });
+    cb();
 });
 
 /********************
@@ -213,16 +231,16 @@ gulp.task('inject:css', () => {
 
 gulp.task('webpack:dev', function() {
     const webpackDevConfig = makeWebpackConfig({ DEV: true });
-    return gulp.src(webpackDevConfig.entry.app)
+    return gulp.src(`${clientPath}/app/app.js`)
         .pipe(plugins.plumber())
-        .pipe(webpack(webpackDevConfig))
+        .pipe(webpackStream(webpackDevConfig, webpack))
         .pipe(gulp.dest('.tmp'));
 });
 
 gulp.task('webpack:dist', function() {
     const webpackDistConfig = makeWebpackConfig({ BUILD: true });
-    return gulp.src(webpackDistConfig.entry.app)
-        .pipe(webpack(webpackDistConfig))
+    return gulp.src(`${clientPath}/app/app.js`)
+        .pipe(webpackStream(webpackDistConfig, webpack))
         .on('error', (err) => {
           this.emit('end'); // Recover from errors
         })
@@ -232,14 +250,14 @@ gulp.task('webpack:dist', function() {
 gulp.task('webpack:test', function() {
     const webpackTestConfig = makeWebpackConfig({ TEST: true });
     return gulp.src(webpackTestConfig.entry.app)
-        .pipe(webpack(webpackTestConfig))
+        .pipe(webpackStream(webpackTestConfig, webpack))
         .pipe(gulp.dest('.tmp'));
 });
 
 gulp.task('webpack:e2e', function() {
     const webpackE2eConfig = makeWebpackConfig({ E2E: true });
-    return gulp.src(webpackE2eConfig.entry.app)
-        .pipe(webpack(webpackE2eConfig))
+    return gulp.src(`${clientPath}/app/app.js`)
+        .pipe(webpackStream(webpackE2eConfig, webpack))
         .pipe(gulp.dest('.tmp'));
 });
 
@@ -250,9 +268,9 @@ gulp.task('styles', () => {
 });
 
 gulp.task('transpile:server', () => {
-    return gulp.src(_.union(paths.server.scripts, paths.server.json))
+    return gulp.src(_.union(paths.server.scripts, paths.server.json), {sourcemaps: true})
         .pipe(transpileServer())
-        .pipe(gulp.dest(`${paths.dist}/${serverPath}`));
+        .pipe(gulp.dest(`${paths.dist}/${serverPath}`, {sourcemaps: '.'}));
 });
 
 gulp.task('lint:scripts', cb => runSequence(['lint:scripts:client', 'lint:scripts:server'], cb));
@@ -262,22 +280,26 @@ gulp.task('lint:scripts:client', () => {
         paths.client.scripts,
         _.map(paths.client.test, blob => '!' + blob)
     ))
-        .pipe(lintClientScripts());
+        .pipe(lintClientScripts())
+        .resume();
 });
 
 gulp.task('lint:scripts:server', () => {
     return gulp.src(_.union(paths.server.scripts, _.map(paths.server.test, blob => '!' + blob)))
-        .pipe(lintServerScripts());
+        .pipe(lintServerScripts())
+        .resume();
 });
 
 gulp.task('lint:scripts:clientTest', () => {
     return gulp.src(paths.client.test)
-        .pipe(lintClientScripts());
+        .pipe(lintClientScripts())
+        .resume();
 });
 
 gulp.task('lint:scripts:serverTest', () => {
     return gulp.src(paths.server.test)
-        .pipe(lintServerTestScripts());
+        .pipe(lintServerTestScripts())
+        .resume();
 });
 
 gulp.task('jscs', () => {
@@ -295,38 +317,46 @@ gulp.task('start:client', cb => {
     });
 });
 
-gulp.task('start:server', () => {
+gulp.task('start:server', cb => {
     process.env.NODE_ENV = process.env.NODE_ENV || 'development';
     config = require(`./${serverPath}/config/environment`);
     nodemon(`-w ${serverPath} ${serverPath}`)
         .on('log', onServerLog);
+    cb();
 });
 
-gulp.task('start:server:prod', () => {
+gulp.task('start:server:prod', cb => {
     process.env.NODE_ENV = process.env.NODE_ENV || 'production';
     config = require(`./${paths.dist}/${serverPath}/config/environment`);
     nodemon(`-w ${paths.dist}/${serverPath} ${paths.dist}/${serverPath}`)
         .on('log', onServerLog);
+    cb();
 });
 
-gulp.task('start:server:debug', () => {
+gulp.task('start:server:debug', cb => {
     process.env.NODE_ENV = process.env.NODE_ENV || 'development';
     config = require(`./${serverPath}/config/environment`);
     // nodemon(`-w ${serverPath} --debug=5858 --debug-brk ${serverPath}`)
     nodemon(`-w ${serverPath} --inspect --debug-brk ${serverPath}`)
         .on('log', onServerLog);
+    cb();
 });
 
-gulp.task('watch', () => {
+gulp.task('watch', cb => {
     var testFiles = _.union(paths.client.test, paths.server.test.unit, paths.server.test.integration);
 
-    plugins.watch(_.union(paths.server.scripts, testFiles))
-        .pipe(plugins.plumber())
-        .pipe(lintServerScripts());
+    gulp.watch(_.union(paths.server.scripts, testFiles))
+        .on('change', file => gulp.src(file)
+            .pipe(plugins.plumber())
+            .pipe(lintServerScripts())
+            .resume());
 
-    plugins.watch(_.union(paths.server.test.unit, paths.server.test.integration))
-        .pipe(plugins.plumber())
-        .pipe(lintServerTestScripts());
+    gulp.watch(_.union(paths.server.test.unit, paths.server.test.integration))
+        .on('change', file => gulp.src(file)
+            .pipe(plugins.plumber())
+            .pipe(lintServerTestScripts())
+            .resume());
+    cb();
 });
 
 gulp.task('serve', cb => {
@@ -383,60 +413,36 @@ gulp.task('test:server', cb => {
         cb);
 });
 
-gulp.task('mocha:unit', () => {
-    return gulp.src(paths.server.test.unit)
-        .pipe(mocha());
-});
+gulp.task('mocha:unit', cb => mocha(paths.server.test.unit, cb));
 
-gulp.task('mocha:integration', () => {
-    return gulp.src(paths.server.test.integration)
-        .pipe(mocha());
-});
+gulp.task('mocha:integration', cb => mocha(paths.server.test.integration, cb));
 
 gulp.task('test:server:coverage', cb => {
-  runSequence('coverage:pre',
-              'env:all',
+  runSequence('env:all',
               'env:test',
               'coverage:unit',
               'coverage:integration',
               cb);
 });
 
-gulp.task('coverage:pre', () => {
-  return gulp.src(paths.server.scripts)
-    // Covering files
-    .pipe(plugins.istanbul({
-        instrumenter: Instrumenter, // Use the isparta instrumenter (code coverage for ES6)
-        includeUntested: true
-    }))
-    // Force `require` to return covered files
-    .pipe(plugins.istanbul.hookRequire());
-});
+gulp.task('coverage:unit', cb => mochaWithCoverage(paths.server.test.unit, cb));
 
-gulp.task('coverage:unit', () => {
-    return gulp.src(paths.server.test.unit)
-        .pipe(mocha())
-        .pipe(istanbul())
-        // Creating the reports after tests ran
-});
-
-gulp.task('coverage:integration', () => {
-    return gulp.src(paths.server.test.integration)
-        .pipe(mocha())
-        .pipe(istanbul())
-        // Creating the reports after tests ran
-});
+gulp.task('coverage:integration', cb => mochaWithCoverage(paths.server.test.integration, cb));
 
 // Downloads the selenium webdriver
-gulp.task('webdriver_update', webdriver_update);
+gulp.task('webdriver_update', cb => runBin('protractor/bin/webdriver-manager', ['update'], cb));
 
-gulp.task('test:e2e', ['webpack:e2e', 'env:all', 'env:test', 'start:server', 'webdriver_update'], cb => {
-    gulp.src(paths.client.e2e)
-        .pipe(protractor({
-            configFile: 'protractor.conf.js',
-        }))
-        .on('error', e => { throw e })
-        .on('end', () => { process.exit() });
+gulp.task('protractor', cb => runBin('protractor/bin/protractor', ['protractor.conf.js'], cb));
+
+gulp.task('test:e2e', cb => {
+    runSequence(
+        ['webpack:e2e', 'env:all', 'env:test'],
+        ['start:server', 'webdriver_update'],
+        'protractor',
+        err => {
+            cb(err);
+            process.exit(err ? 1 : 0);
+        });
 });
 
 gulp.task('test:client', done => {
@@ -478,13 +484,7 @@ gulp.task('build', cb => {
 gulp.task('clean:dist', () => del([`${paths.dist}/!(.git*|.openshift|Procfile)**`], {dot: true}));
 
 gulp.task('build:images', () => {
-    return gulp.src(paths.client.images)
-        .pipe(plugins.imagemin([
-            plugins.imagemin.optipng({optimizationLevel: 5}),
-            plugins.imagemin.jpegtran({progressive: true}),
-            plugins.imagemin.gifsicle({interlaced: true}),
-            plugins.imagemin.svgo({plugins: [{removeViewBox: false}]})
-        ]))
+    return gulp.src(paths.client.images, {encoding: false})
         .pipe(plugins.rev())
         .pipe(gulp.dest(`${paths.dist}/${clientPath}/assets/images`))
         .pipe(plugins.rev.manifest(`${paths.dist}/${paths.client.revManifest}`, {
@@ -496,7 +496,7 @@ gulp.task('build:images', () => {
 
 gulp.task('revReplaceWebpack', function() {
     return gulp.src('dist/client/app.*.js')
-        .pipe(plugins.revReplace({manifest: gulp.src(`${paths.dist}/${paths.client.revManifest}`)}))
+        .pipe(plugins.revRewrite({manifest: fs.readFileSync(`${paths.dist}/${paths.client.revManifest}`)}))
         .pipe(gulp.dest('dist/client'));
 });
 
@@ -505,7 +505,7 @@ gulp.task('copy:extras', () => {
         `${clientPath}/favicon.ico`,
         `${clientPath}/robots.txt`,
         `${clientPath}/.htaccess`
-    ], { dot: true })
+    ], { dot: true, encoding: false })
         .pipe(gulp.dest(`${paths.dist}/${clientPath}`));
 });
 
@@ -528,69 +528,45 @@ function flatten() {
     });
 }
 gulp.task('copy:fonts:dev', () => {
-    return gulp.src('node_modules/{bootstrap,font-awesome}/fonts/*')
+    return gulp.src('node_modules/{bootstrap,font-awesome}/fonts/*', {encoding: false})
         .pipe(flatten())
         .pipe(gulp.dest(`${clientPath}/assets/fonts`));
 });
 gulp.task('copy:fonts:dist', () => {
-    return gulp.src('node_modules/{bootstrap,font-awesome}/fonts/*')
+    return gulp.src('node_modules/{bootstrap,font-awesome}/fonts/*', {encoding: false})
         .pipe(flatten())
         .pipe(gulp.dest(`${paths.dist}/${clientPath}/assets/fonts`));
 });
 
 gulp.task('copy:assets', () => {
-    return gulp.src([paths.client.assets, '!' + paths.client.images])
+    return gulp.src([paths.client.assets, '!' + paths.client.images], {encoding: false})
         .pipe(gulp.dest(`${paths.dist}/${clientPath}/assets`));
 });
 
 gulp.task('copy:server', () => {
     return gulp.src([
         'package.json'
-    ], {cwdbase: true})
+    ])
         .pipe(gulp.dest(paths.dist));
 });
 
 /********************
- * Grunt ported tasks
+ * Deployment
  ********************/
 
-grunt.initConfig({
-    buildcontrol: {
-        options: {
-            dir: paths.dist,
-            commit: true,
-            push: true,
-            connectCommits: false,
-            message: 'Built %sourceName% from commit %sourceCommit% on branch %sourceBranch%'
-        },
-        heroku: {
-            options: {
-                remote: 'heroku',
-                branch: 'master'
-            }
-        },
-        openshift: {
-            options: {
-                remote: 'openshift',
-                branch: 'master'
-            }
-        }
-    }
-});
+// Commit the built app to the master branch of a git remote and push it
+function buildcontrol(remote, cb) {
+    const git = (cwd, ...args) => execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
 
-grunt.loadNpmTasks('grunt-build-control');
+    ghpages.publish(paths.dist, {
+        repo: git(paths.dist, 'remote', 'get-url', remote),
+        branch: 'master',
+        src: ['**/*', '!**/.git/**'],
+        dotfiles: true,
+        message: `Built koala-holla-refactor from commit ${git('.', 'rev-parse', '--short', 'HEAD')}`
+            + ` on branch ${git('.', 'rev-parse', '--abbrev-ref', 'HEAD')}`
+    }, cb);
+}
 
-gulp.task('buildcontrol:heroku', function(done) {
-    grunt.tasks(
-        ['buildcontrol:heroku'],    //you can add more grunt tasks in this array
-        {gruntfile: false}, //don't look for a Gruntfile - there is none. :-)
-        function() {done();}
-    );
-});
-gulp.task('buildcontrol:openshift', function(done) {
-    grunt.tasks(
-        ['buildcontrol:openshift'],    //you can add more grunt tasks in this array
-        {gruntfile: false}, //don't look for a Gruntfile - there is none. :-)
-        function() {done();}
-    );
-});
+gulp.task('buildcontrol:heroku', cb => buildcontrol('heroku', cb));
+gulp.task('buildcontrol:openshift', cb => buildcontrol('openshift', cb));

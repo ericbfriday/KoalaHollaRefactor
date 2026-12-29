@@ -4,11 +4,8 @@ var webpack = require('webpack');
 var autoprefixer = require('autoprefixer');
 var HtmlWebpackPlugin = require('html-webpack-plugin');
 var HtmlWebpackHarddiskPlugin = require('html-webpack-harddisk-plugin');
-var ExtractTextPlugin = require('extract-text-webpack-plugin');
-var CommonsChunkPlugin = webpack.optimize.CommonsChunkPlugin;
-var fs = require('fs');
+var MiniCssExtractPlugin = require('mini-css-extract-plugin');
 var path = require('path');
-var ForkCheckerPlugin = require('awesome-typescript-loader').ForkCheckerPlugin;
 
 module.exports = function makeWebpackConfig(options) {
     /**
@@ -26,7 +23,9 @@ module.exports = function makeWebpackConfig(options) {
      * Reference: http://webpack.github.io/docs/configuration.html
      * This is the object where all configuration gets set
      */
-    var config = {};
+    var config = {
+        mode: BUILD ? 'production' : 'development'
+    };
 
     /**
      * Entry
@@ -38,7 +37,6 @@ module.exports = function makeWebpackConfig(options) {
         config.entry = {};
     } else {
         config.entry = {
-            app: './client/app/app.js',
             polyfills: './client/polyfills.js',
             vendor: [
                 'angular',
@@ -52,7 +50,12 @@ module.exports = function makeWebpackConfig(options) {
                 'angular-ui-bootstrap',
 
                 'lodash'
-            ]
+            ],
+            // modules in the vendor chunk are not repeated in the app chunk
+            app: {
+                import: './client/app/app.js',
+                dependOn: 'vendor'
+            }
         };
     }
 
@@ -76,24 +79,14 @@ module.exports = function makeWebpackConfig(options) {
 
             // Filename for entry points
             // Only adds hash in build mode
-            filename: BUILD ? '[name].[hash].js' : '[name].bundle.js',
+            filename: BUILD ? '[name].[fullhash].js' : '[name].bundle.js',
 
             // Filename for non-entry points
             // Only adds hash in build mode
-            chunkFilename: BUILD ? '[name].[hash].js' : '[name].bundle.js'
+            chunkFilename: BUILD ? '[name].[fullhash].js' : '[name].bundle.js'
         };
     }
 
-
-
-    if(TEST) {
-        config.resolve = {
-            modulesDirectories: [
-                'node_modules'
-            ],
-            extensions: ['', '.js', '.ts']
-        };
-    }
 
     /**
      * Devtool
@@ -114,57 +107,45 @@ module.exports = function makeWebpackConfig(options) {
      * List: http://webpack.github.io/docs/list-of-loaders.html
      * This handles most of the magic responsible for converting modules
      */
-
-
-    config.babel = {
-        shouldPrintComment(commentContents) {
-            // keep `/*@ngInject*/`
-            return /@ngInject/.test(commentContents);
-        }
-    }
-
     // Initialize module
     config.module = {
-        preLoaders: [],
-        loaders: [{
+        rules: [{
             // JS LOADER
             // Reference: https://github.com/babel/babel-loader
             // Transpile .js files using babel-loader
             // Compiles ES6 and ES7 into ES5 code
             test: /\.js$/,
-            loader: 'babel',
+            loader: 'babel-loader',
+            options: {
+                plugins: TEST
+                    // Instrument the client code for coverage reporting
+                    ? ['angularjs-annotate', ['istanbul', { exclude: ['**/*.spec.js', '**/*.mock.js'] }]]
+                    : ['angularjs-annotate']
+            },
             include: [
                 path.resolve(__dirname, 'client/'),
                 path.resolve(__dirname, 'node_modules/lodash-es/')
             ]
         }, {
-            // TS LOADER
-            // Reference: https://github.com/s-panferov/awesome-typescript-loader
-            // Transpile .ts files using awesome-typescript-loader
-            test: /\.ts$/,
-            loader: 'awesome-typescript-loader',
-            query: {
-                tsconfig: path.resolve(__dirname, 'tsconfig.client.json')
-            },
-            include: [
-                path.resolve(__dirname, 'client/')
-            ]
-        }, {
-            // ASSET LOADER
-            // Reference: https://github.com/webpack/file-loader
+            // ASSETS
+            // Reference: https://webpack.js.org/guides/asset-modules/
             // Copy png, jpg, jpeg, gif, svg, woff, woff2, ttf, eot files to output
             // Rename the file using the asset hash
             // Pass along the updated reference to your code
             // You can add here any file extension you want to get copied to your output
-            test: /\.(png|jpg|jpeg|gif|svg|woff|woff2|ttf|eot)([\?]?.*)$/,
-            loader: 'file'
+            test: /\.(png|jpg|jpeg|gif|svg|woff|woff2|ttf|eot)$/,
+            type: 'asset/resource',
+            generator: {
+                filename: '[hash][ext]'
+            }
         }, {
 
-            // HTML LOADER
-            // Reference: https://github.com/webpack/raw-loader
+            // HTML
+            // Reference: https://webpack.js.org/guides/asset-modules/
             // Allow loading html through js
             test: /\.html$/,
-            loader: 'raw'
+            exclude: path.resolve(__dirname, 'client/app.template.html'),
+            type: 'asset/source'
         }, {
             // CSS LOADER
             // Reference: https://github.com/webpack/css-loader
@@ -173,53 +154,33 @@ module.exports = function makeWebpackConfig(options) {
             // Reference: https://github.com/postcss/postcss-loader
             // Postprocess your css with PostCSS plugins
             test: /\.css$/,
-            loader: !TEST
-                // Reference: https://github.com/webpack/extract-text-webpack-plugin
-                // Extract css files in production builds
-                //
-                // Reference: https://github.com/webpack/style-loader
-                // Use style-loader in development for hot-loading
-                ? ExtractTextPlugin.extract('style', 'css!postcss')
-                // Reference: https://github.com/webpack/null-loader
-                // Skip loading css in test mode
-                : 'null'
+            use: [
+                // Reference: https://github.com/webpack/mini-css-extract-plugin
+                MiniCssExtractPlugin.loader,
+                {
+                    loader: 'css-loader',
+                    options: {
+                        url: {
+                            // leave urls such as /assets/fonts/... for the server to resolve
+                            filter: url => !url.startsWith('/')
+                        }
+                    }
+                },
+                {
+                    loader: 'postcss-loader',
+                    options: {
+                        postcssOptions: {
+                            plugins: [
+                                autoprefixer({
+                                    overrideBrowserslist: ['last 2 version']
+                                })
+                            ]
+                        }
+                    }
+                }
+            ]
         }]
     };
-
-    config.module.postLoaders = [{
-        test: /\.js$/,
-        loader: 'ng-annotate?single_quotes'
-    }];
-
-    // ISPARTA INSTRUMENTER LOADER
-    // Reference: https://github.com/ColCh/isparta-instrumenter-loader
-    // Instrument JS files with Isparta for subsequent code coverage reporting
-    // Skips node_modules and spec files
-    if(TEST) {
-        config.module.preLoaders.push({
-            //delays coverage til after tests are run, fixing transpiled source coverage error
-            test: /\.js$/,
-            exclude: /(node_modules|spec\.js|mock\.js)/,
-            loader: 'isparta-instrumenter',
-            query: {
-                babel: {
-                    // optional: ['runtime', 'es7.classProperties', 'es7.decorators']
-                }
-            }
-        });
-    }
-
-
-    /**
-     * PostCSS
-     * Reference: https://github.com/postcss/autoprefixer-core
-     * Add vendor prefixes to your css
-     */
-    config.postcss = [
-        autoprefixer({
-            browsers: ['last 2 version']
-        })
-    ];
 
     /**
      * Plugins
@@ -227,34 +188,13 @@ module.exports = function makeWebpackConfig(options) {
      * List: http://webpack.github.io/docs/list-of-plugins.html
      */
     config.plugins = [
-        /*
-         * Plugin: ForkCheckerPlugin
-         * Description: Do type checking in a separate process, so webpack don't need to wait.
-         *
-         * See: https://github.com/s-panferov/awesome-typescript-loader#forkchecker-boolean-defaultfalse
-         */
-        new ForkCheckerPlugin(),
-
-        // Reference: https://github.com/webpack/extract-text-webpack-plugin
+        // Reference: https://github.com/webpack/mini-css-extract-plugin
         // Extract css files
-        // Disabled when in test mode or not in build mode
-        new ExtractTextPlugin('[name].[hash].css', {
-            disable: !BUILD || TEST
+        // Only adds hash in build mode
+        new MiniCssExtractPlugin({
+            filename: BUILD ? '[name].[fullhash].css' : '[name].bundle.css'
         })
     ];
-
-    if(!TEST) {
-        config.plugins.push(new CommonsChunkPlugin({
-            name: 'vendor',
-
-            // filename: "vendor.js"
-            // (Give the chunk a different name)
-
-            minChunks: Infinity
-            // (with more entries, this ensures that no other module
-            //  goes into the vendor chunk)
-        }));
-    }
 
     // Skip rendering app.html in test mode
     // Reference: https://github.com/ampedandwired/html-webpack-plugin
@@ -263,6 +203,11 @@ module.exports = function makeWebpackConfig(options) {
         let htmlConfig = {
             template: 'client/app.template.html',
             filename: '../client/app.html',
+            // keep the order: app.js needs vendor.js
+            chunksSortMode: 'manual',
+            chunks: ['polyfills', 'vendor', 'app'],
+            inject: 'body',
+            scriptLoading: 'blocking',
             alwaysWriteToDisk: true
         }
         config.plugins.push(
@@ -274,26 +219,6 @@ module.exports = function makeWebpackConfig(options) {
     // Add build specific plugins
     if(BUILD) {
         config.plugins.push(
-            // Reference: http://webpack.github.io/docs/list-of-plugins.html#noerrorsplugin
-            // Only emit files when there are no errors
-            new webpack.NoErrorsPlugin(),
-
-            // Reference: http://webpack.github.io/docs/list-of-plugins.html#dedupeplugin
-            // Dedupe modules in the output
-            new webpack.optimize.DedupePlugin(),
-
-            // Reference: http://webpack.github.io/docs/list-of-plugins.html#uglifyjsplugin
-            // Minify all javascript, switch loaders to minimizing mode
-            new webpack.optimize.UglifyJsPlugin({
-                mangle: false,
-                output: {
-                    comments: false
-                },
-                compress: {
-                    warnings: false
-                }
-            }),
-
             // Reference: https://webpack.github.io/docs/list-of-plugins.html#defineplugin
             // Define free global variables
             new webpack.DefinePlugin({
@@ -323,31 +248,7 @@ module.exports = function makeWebpackConfig(options) {
             colors: true,
             reasons: true
         };
-        config.debug = false;
     }
-
-    /**
-     * Dev server configuration
-     * Reference: http://webpack.github.io/docs/configuration.html#devserver
-     * Reference: http://webpack.github.io/docs/webpack-dev-server.html
-     */
-    config.devServer = {
-        contentBase: './client/',
-        stats: {
-            modules: false,
-            cached: false,
-            colors: true,
-            chunk: false
-        }
-    };
-
-    config.node = {
-        global: 'window',
-        process: true,
-        crypto: 'empty',
-        clearImmediate: false,
-        setImmediate: false
-    };
 
     return config;
 };

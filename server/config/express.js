@@ -17,9 +17,8 @@ import lusca from 'lusca';
 import config from './environment';
 import passport from 'passport';
 import session from 'express-session';
-import connectMongo from 'connect-mongo';
+import MongoStore from 'connect-mongo';
 import mongoose from 'mongoose';
-var MongoStore = connectMongo(session);
 
 export default function(app) {
   var env = app.get('env');
@@ -54,9 +53,8 @@ export default function(app) {
     secret: config.secrets.session,
     saveUninitialized: true,
     resave: false,
-    store: new MongoStore({
-      mongooseConnection: mongoose.connection,
-      db: 'koala-holla-refactor'
+    store: MongoStore.create({
+      clientPromise: mongoose.connection.asPromise().then(connection => connection.getClient())
     })
   }));
 
@@ -98,7 +96,6 @@ export default function(app) {
       ws: true,
       middleware: [
         webpackDevMiddleware(compiler, {
-          noInfo: false,
           stats: {
             colors: true,
             timings: true,
@@ -114,7 +111,7 @@ export default function(app) {
      * Reload all devices when bundle is complete
      * or send a fullscreen error message to the browser instead
      */
-    compiler.plugin('done', function(stats) {
+    compiler.hooks.done.tap('BrowserSync', function(stats) {
       console.log('webpack done hook');
       if(stats.hasErrors() || stats.hasWarnings()) {
         return browserSync.sockets.emit('fullscreen:message', {

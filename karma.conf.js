@@ -10,7 +10,7 @@ module.exports = function(config) {
     basePath: '',
 
     // testing framework to use (jasmine/mocha/qunit/...)
-    frameworks: ['mocha', 'chai', 'sinon-chai', 'chai-as-promised', 'chai-things'],
+    frameworks: ['webpack', 'mocha', 'chai', 'sinon-chai', 'chai-as-promised', 'chai-things'],
 
     client: {
       mocha: {
@@ -53,7 +53,6 @@ module.exports = function(config) {
       require('karma-chai-plugins'),
 
       require('karma-spec-reporter'),
-      require('karma-phantomjs-launcher'),
       require('karma-script-launcher'),
       require('karma-webpack'),
       require('karma-sourcemap-loader')
@@ -87,9 +86,8 @@ module.exports = function(config) {
     // - Firefox
     // - Opera
     // - Safari (only Mac)
-    // - PhantomJS
     // - IE (only Windows)
-    browsers: ['PhantomJS'],
+    browsers: ['ChromeHeadless'],
 
     // Continuous Integration mode
     // if true, it capture browsers, run tests and exit

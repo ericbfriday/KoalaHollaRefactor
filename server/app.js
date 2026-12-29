@@ -6,17 +6,17 @@
 
 import express from 'express';
 import mongoose from 'mongoose';
-mongoose.Promise = require('bluebird');
 import config from './config/environment';
 import http from 'http';
 import seedDatabaseIfNeeded from './config/seed';
 
 // Connect to MongoDB
-mongoose.connect(config.mongo.uri, config.mongo.options);
-mongoose.connection.on('error', function(err) {
+function onMongoError(err) {
   console.error(`MongoDB connection error: ${err}`);
   process.exit(-1); // eslint-disable-line no-process-exit
-});
+}
+mongoose.connect(config.mongo.uri, config.mongo.options).catch(onMongoError);
+mongoose.connection.on('error', onMongoError);
 
 // Setup server
 var app = express();
